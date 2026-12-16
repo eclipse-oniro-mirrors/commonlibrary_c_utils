@@ -42,7 +42,7 @@
 | 关键词 | 风险提示 | 先读 |
 |---|---|---|
 | thread / 线程 / thread_ex / thread_pool / 线程池 / rwlock / 读写锁 / semaphore / 信号量 | 并发 bug 难以复现；禁止 sleep_for 同步；线程池生命周期陷阱 | `docs/knowledge/threading.md` |
-| file_ex / file / 文件 / directory_ex / 目录 / directory / mapped_file / 文件映射 / unique_fd / fd / ashmem / 共享内存 | 路径编码；fd 所有权转移；跨平台差异；ashmem 通过 Rust CXX 桥接 | `docs/knowledge/file_io.md` |
+| file_ex / file / 文件 / directory_ex / 目录 / directory / mapped_file / 文件映射 / unique_fd / fd / fdsan / ashmem / 共享内存 | 路径编码；fd 所有权转移；带标签的 fd 被直接 close() 会报告 fdsan 错误；跨平台差异；ashmem 通过 Rust CXX 桥接 | `docs/knowledge/file_io.md` |
 | safe_map / safe_queue / safe_block_queue / 安全队列 / sorted_vector / flat_obj / singleton / 单例 | 线程安全边界不等于保证；容器选型错误；Singleton 析构顺序 | `docs/knowledge/data_containers.md` |
 | parcel / 序列化 / 反序列化 / Marshalling / Unmarshalling | 读写顺序必须一致；格式变更破坏 IPC 兼容性 | `docs/knowledge/serialization.md` |
 | refbase / RefPtr / sptr / wptr / weak_ptr / 引用计数 / 循环引用 / MakeSptr | 裸指针构造 sptr 导致计数分裂；循环引用泄漏；promote() 不检查 nullptr | `docs/knowledge/memory.md` |
