@@ -15,6 +15,7 @@
 
 #include "refbase_fuzzer.h"
 
+#include <pthread.h>
 #include <thread>
 #include <vector>
 
@@ -379,6 +380,12 @@ void TestRefBaseFunc()
     RefBase baseObject3(std::move(baseObject2));
 }
 
+static void* TestLoopEntry(void* args)
+{
+    TestLoop(*static_cast<const vector<uint8_t>*>(args));
+    return nullptr;
+}
+
 void RefbaseTestFunc(FuzzedDataProvider* dataProvider)
 {
     FUZZ_LOGI("RefbaseTestFunc start");
@@ -387,19 +394,39 @@ void RefbaseTestFunc(FuzzedDataProvider* dataProvider)
     g_ref = new TestRefBase(&g_refDeleted, g_deletedLock);
     g_refModified = false;
     uint8_t threadNum = 1;
-    vector<thread> threads = vector<thread>();
     threadNum = dataProvider->ConsumeIntegralInRange<uint8_t>(1, MAX_THREADS);
 
+    vector<vector<uint8_t>> opsList;
+    opsList.reserve(threadNum);
     for (uint8_t i = 0; i < threadNum; i++) {
         uint8_t opsSize = 1;
         opsSize = dataProvider->ConsumeIntegralInRange<uint8_t>(1, MAX_OPS);
-        vector<uint8_t> ops = dataProvider->ConsumeBytes<uint8_t>(opsSize);
-        thread threadTmp = thread(TestLoop, ops);
-        threads.push_back(move(threadTmp));
+        opsList.push_back(dataProvider->ConsumeBytes<uint8_t>(opsSize));
     }
 
-    for (thread& th : threads) {
-        th.join();
+    vector<pthread_t> threads;
+    threads.reserve(threadNum);
+    int failedCount = 0;
+    int failedErrno = 0;
+    for (auto& ops : opsList) {
+        pthread_t threadId;
+        int ret = pthread_create(&threadId, nullptr, TestLoopEntry, &ops);
+        if (ret != 0) {
+            failedCount++;
+            failedErrno = ret;
+            TestLoop(ops);
+            continue;
+        }
+        threads.push_back(threadId);
+    }
+
+    if (failedCount > 0) {
+        FUZZ_LOGE("RefbaseTestFunc create thread failed, failed = %{public}d/%{public}d, errno = %{public}d",
+            failedCount, threadNum, failedErrno);
+    }
+
+    for (pthread_t threadId : threads) {
+        pthread_join(threadId, nullptr);
     }
 
     if (!g_refModified && !g_refDeleted) {
