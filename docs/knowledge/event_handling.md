@@ -50,6 +50,18 @@ Timer             — 定时器管理器，基于 EventReactor + timerfd
 - **不要**重复 Setup 同一个 Timer 对象。
 - **必须**在 Timer 析构前调用 Shutdown()。
 
+## fd 归属标签（fdsan）
+
+规则见 `file_io.md` 的“fd 归属标签”一节。本域的三个类在创建 fd 之后打标签，关闭时核对标签：
+
+| 类 | 打标签的时机 | 关闭方式 | tag |
+|---|---|---|---|
+| `IOEventEpoll` | 构造和 `SetUp()` 创建 epoll fd 之后 | `CleanUp()` | `0x000D003D00000002` |
+| `EventDemultiplexer` | 构造和 `StartUp()` 创建 epoll fd 之后 | `CleanUp()` | `0x000D003D00000004` |
+| `TimerEventHandler` | 构造创建 timerfd 之后 | 析构 | `0x000D003D00000004` |
+
+- **不要**用 `SetHandle()` 换掉 `TimerEventHandler` 的 fd，析构时会按原标签关闭新的 fd。
+
 ## 修改前检查
 
 - epoll 事件回调中是否有重入风险？
