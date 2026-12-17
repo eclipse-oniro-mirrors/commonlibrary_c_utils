@@ -206,6 +206,10 @@ bool Ashmem::MapAshmem(int mapType)
         return false;
     }
 
+    if (startAddr_ != nullptr) {
+        ::munmap(startAddr_, memorySize_);
+        UTILS_LOGE("Release the old mapping");
+    }
     startAddr_ = startAddr;
     flag_ = mapType;
 
