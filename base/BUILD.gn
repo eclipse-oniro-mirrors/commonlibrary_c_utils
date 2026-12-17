@@ -362,6 +362,7 @@ if (!is_arkui_x && !(host_os == "linux" && host_cpu == "arm64") && current_os !=
       crate_name = "utils_rust"
       crate_type = "dylib"
       output_extension = "dylib.so"
+      version_script = "utils_rust.versionscript"
       subsystem_name = "commonlibrary"
       part_name = "c_utils"
       install_images = [
@@ -375,6 +376,7 @@ if (!is_arkui_x && !(host_os == "linux" && host_cpu == "arm64") && current_os !=
         "src/rust/file_ex.rs",
         "src/rust/lib.rs",
       ]
+      version_script = "utils_rust.versionscript"
     }
   }
 } else {
