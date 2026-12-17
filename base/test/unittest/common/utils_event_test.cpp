@@ -18,7 +18,9 @@
 #include <sys/timerfd.h>
 #include <sys/prctl.h>
 #include <sys/time.h>
+#include <fcntl.h>
 #include "unistd.h"
+#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -247,6 +249,50 @@ HWTEST_F(UtilsEventTest, testIOEventReactor002, TestSize.Level0)
 
     // 5. release one handler
     handler2.reset(); // will be removed from the inner list.
+}
+
+/*
+ * @tc.name: testIOEventReactor003
+ * @tc.desc: test Clean with out-of-range fd.
+ */
+HWTEST_F(UtilsEventTest, testIOEventReactor003, TestSize.Level0)
+{
+    g_data = 0;
+    // 1. Create a reactor but not run, the inner handler table holds INIT_FD_NUMS fds for now
+    std::unique_ptr<IOEventReactor> reactor = std::make_unique<IOEventReactor>();
+    ASSERT_EQ(reactor->SetUp(), EVENT_SYS_ERR_OK);
+    const int handlerNums = static_cast<int>(IOEventReactor::INIT_FD_NUMS);
+
+    // 2. Clean with fds out of range of the handler table
+    int invalidFds[] = {-1, -2, INT_MIN, handlerNums, handlerNums + 1, INT_MAX};
+    for (int invalidFd : invalidFds) {
+        EXPECT_EQ(reactor->Clean(invalidFd), EVENT_SYS_ERR_BADF) << "fd: " << invalidFd;
+    }
+
+    // 3. Clean with the last fd in range of the handler table
+    EXPECT_EQ(reactor->Clean(handlerNums - 1), EVENT_SYS_ERR_OK);
+
+    // 4. Invalid fds have no effect on registered handlers
+    int fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    ASSERT_NE(fd, -1);
+    std::shared_ptr<IOEventHandler> handler = std::make_shared<IOEventHandler>(fd);
+    ASSERT_EQ(reactor->AddHandler(handler.get()), EVENT_SYS_ERR_OK);
+    EXPECT_EQ(reactor->Clean(-2), EVENT_SYS_ERR_BADF);
+    EXPECT_EQ(reactor->Clean(INT_MAX), EVENT_SYS_ERR_BADF);
+    EXPECT_EQ(reactor->FindHandler(handler.get()), EVENT_SYS_ERR_OK);
+    EXPECT_TRUE(handler->IsActive());
+
+    // 5. Clean with a valid fd beyond the initial table range
+    int largeFd = fcntl(fd, F_DUPFD, handlerNums);
+    ASSERT_GE(largeFd, handlerNums);
+    std::shared_ptr<IOEventHandler> largeFdHandler = std::make_shared<IOEventHandler>(largeFd);
+    ASSERT_EQ(reactor->AddHandler(largeFdHandler.get()), EVENT_SYS_ERR_OK);
+    EXPECT_EQ(reactor->Clean(largeFd), EVENT_SYS_ERR_OK);
+    EXPECT_FALSE(largeFdHandler->IsActive());
+    EXPECT_EQ(reactor->FindHandler(largeFdHandler.get()), EVENT_SYS_ERR_NOT_FOUND);
+
+    close(largeFd);
+    close(fd);
 }
 
 TimerFdHandler::TimerFdHandler(int fd, const TimerEventCallback& cb)
