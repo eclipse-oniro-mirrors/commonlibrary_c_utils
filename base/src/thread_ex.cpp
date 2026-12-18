@@ -135,12 +135,12 @@ ThreadStatus Thread::Start(const std::string& name, int32_t priority, size_t sta
 ThreadStatus Thread::NotifyExitSync()
 {
     // If the two thread IDs are equal, pthread_equal() returns a non-zero value; otherwise, it returns 0.
+    std::unique_lock<std::mutex> lk(lock_);
     if (pthread_equal(thread_, pthread_self()) != 0) {
         // don't call NotifyExitSync() from this !;
         return ThreadStatus::WOULD_BLOCK;
     }
 
-    std::unique_lock<std::mutex> lk(lock_);
     exitPending_ = true;
 
     while (running_) {

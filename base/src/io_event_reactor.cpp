@@ -354,12 +354,16 @@ ErrCode IOEventReactor::CleanUp()
 
 ErrCode IOEventReactor::Clean(int fd)
 {
-    if (fd == -1) {
-        UTILS_LOGD("%{public}s: Failed, bad fd.", __FUNCTION__);
+    if (fd < 0) {
+        UTILS_LOGE("%{public}s: Failed, bad fd.", __FUNCTION__);
         return EVENT_SYS_ERR_BADF;
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
+    if (static_cast<size_t>(fd) >= ioHandlers_.size()) {
+        UTILS_LOGE("%{public}s: Failed, fd: %{public}d is out of range.", __FUNCTION__, fd);
+        return EVENT_SYS_ERR_BADF;
+    }
     if (!DoClean(fd)) {
         UTILS_LOGD("%{public}s: Failed.", __FUNCTION__);
         return EVENT_SYS_ERR_FAILED;
