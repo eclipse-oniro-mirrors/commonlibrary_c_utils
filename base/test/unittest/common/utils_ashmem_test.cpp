@@ -36,6 +36,7 @@ char g_data[MAX_PARCEL_SIZE];
 const int32_t MEMORY_SIZE = 1024;
 const std::string MEMORY_CONTENT = "HelloWorld2020\0";
 const std::string MEMORY_NAME = "Test SharedMemory\0";
+const int32_t MEMORY_CONTENT_SIZE = static_cast<int32_t>(MEMORY_CONTENT.length());
 static constexpr HiviewDFX::HiLogLabel label = { LOG_CORE, 0xD003D00, "UtilsAshmemTest" };
 #define UTILS_LOGF(...) (void)OHOS::HiviewDFX::HiLog::Fatal(label, __VA_ARGS__)
 #define UTILS_LOGE(...) (void)OHOS::HiviewDFX::HiLog::Error(label, __VA_ARGS__)
@@ -210,6 +211,110 @@ HWTEST_F(UtilsAshmemTest, test_ashmem_WriteAndRead_005, TestSize.Level0)
     EXPECT_EQ(memcmp(MEMORY_CONTENT.c_str(), readContent, sizeof(MEMORY_CONTENT)), 0);
 
     ashmem->UnmapAshmem();
+    ashmem->CloseAshmem();
+}
+
+/**
+ * @tc.name: test_ashmem_WriteAndRead_006
+ * @tc.desc: map the ashmem again without unmapping it first
+ * @tc.type: FUNC
+ */
+HWTEST_F(UtilsAshmemTest, test_ashmem_WriteAndRead_006, TestSize.Level0)
+{
+    sptr<Ashmem> ashmem = Ashmem::CreateAshmem(MEMORY_NAME.c_str(), MEMORY_SIZE);
+    ASSERT_TRUE(ashmem != nullptr);
+
+    bool ret = ashmem->MapReadAndWriteAshmem();
+    ASSERT_TRUE(ret);
+
+    ret = ashmem->WriteToAshmem(MEMORY_CONTENT.c_str(), MEMORY_CONTENT_SIZE, 0);
+    ASSERT_TRUE(ret);
+
+    ret = ashmem->MapReadOnlyAshmem();
+    ASSERT_TRUE(ret);
+
+    ret = ashmem->WriteToAshmem(MEMORY_CONTENT.c_str(), MEMORY_CONTENT_SIZE, 0);
+    EXPECT_FALSE(ret);
+
+    auto readData = ashmem->ReadFromAshmem(MEMORY_CONTENT_SIZE, 0);
+    ASSERT_TRUE(readData != nullptr);
+
+    const char *readContent = reinterpret_cast<const char *>(readData);
+    EXPECT_EQ(memcmp(MEMORY_CONTENT.c_str(), readContent, MEMORY_CONTENT_SIZE), 0);
+
+    ashmem->UnmapAshmem();
+
+    readData = ashmem->ReadFromAshmem(MEMORY_CONTENT_SIZE, 0);
+    EXPECT_TRUE(readData == nullptr);
+
+    ashmem->CloseAshmem();
+}
+
+/**
+ * @tc.name: test_ashmem_WriteAndRead_007
+ * @tc.desc: map the ashmem again with a rejected protection flag without unmapping it first
+ * @tc.type: FUNC
+ */
+HWTEST_F(UtilsAshmemTest, test_ashmem_WriteAndRead_007, TestSize.Level0)
+{
+    sptr<Ashmem> ashmem = Ashmem::CreateAshmem(MEMORY_NAME.c_str(), MEMORY_SIZE);
+    ASSERT_TRUE(ashmem != nullptr);
+
+    bool ret = ashmem->MapReadAndWriteAshmem();
+    ASSERT_TRUE(ret);
+
+    ret = ashmem->WriteToAshmem(MEMORY_CONTENT.c_str(), MEMORY_CONTENT_SIZE, 0);
+    ASSERT_TRUE(ret);
+
+    ret = ashmem->SetProtection(PROT_READ);
+    ASSERT_TRUE(ret);
+
+    ret = ashmem->MapReadAndWriteAshmem();
+    EXPECT_FALSE(ret);
+
+    auto readData = ashmem->ReadFromAshmem(MEMORY_CONTENT_SIZE, 0);
+    ASSERT_TRUE(readData != nullptr);
+
+    const char *readContent = reinterpret_cast<const char *>(readData);
+    EXPECT_EQ(memcmp(MEMORY_CONTENT.c_str(), readContent, MEMORY_CONTENT_SIZE), 0);
+
+    ashmem->UnmapAshmem();
+    ashmem->CloseAshmem();
+}
+
+/**
+ * @tc.name: test_ashmem_WriteAndRead_008
+ * @tc.desc: map the ashmem repeatedly without unmapping it in between
+ * @tc.type: FUNC
+ */
+HWTEST_F(UtilsAshmemTest, test_ashmem_WriteAndRead_008, TestSize.Level0)
+{
+    constexpr int32_t MAP_TIMES = 100;
+    sptr<Ashmem> ashmem = Ashmem::CreateAshmem(MEMORY_NAME.c_str(), MEMORY_SIZE);
+    ASSERT_TRUE(ashmem != nullptr);
+
+    bool ret = ashmem->MapReadAndWriteAshmem();
+    ASSERT_TRUE(ret);
+
+    ret = ashmem->WriteToAshmem(MEMORY_CONTENT.c_str(), MEMORY_CONTENT_SIZE, 0);
+    ASSERT_TRUE(ret);
+
+    for (int32_t i = 0; i < MAP_TIMES; i++) {
+        ret = (i % 2 == 0) ? ashmem->MapReadOnlyAshmem() : ashmem->MapReadAndWriteAshmem();
+        ASSERT_TRUE(ret);
+
+        auto readData = ashmem->ReadFromAshmem(MEMORY_CONTENT_SIZE, 0);
+        ASSERT_TRUE(readData != nullptr);
+
+        const char *readContent = reinterpret_cast<const char *>(readData);
+        ASSERT_EQ(memcmp(MEMORY_CONTENT.c_str(), readContent, MEMORY_CONTENT_SIZE), 0);
+    }
+
+    ashmem->UnmapAshmem();
+
+    auto readData = ashmem->ReadFromAshmem(MEMORY_CONTENT_SIZE, 0);
+    EXPECT_TRUE(readData == nullptr);
+
     ashmem->CloseAshmem();
 }
 
