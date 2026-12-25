@@ -1337,7 +1337,7 @@ HWTEST_F(UtilsRefbaseTest, testRefbaseWithDomainIdDebug004, TestSize.Level1)
 HWTEST_F(UtilsRefbaseTest, testRefCounter001, TestSize.Level1)
 {
     RefCounter *refCounterTest = new RefCounter();
-#ifdef OHOS_PLATFORM
+#ifndef EMULATOR_PLATFORM
     refCounterTest->RemoveCanPromote();
     bool result = refCounterTest->IsCanPromoteValid();
     EXPECT_EQ(result, false);
