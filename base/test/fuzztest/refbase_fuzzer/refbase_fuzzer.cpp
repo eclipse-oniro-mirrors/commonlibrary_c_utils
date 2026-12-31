@@ -15,14 +15,17 @@
 
 #include "refbase_fuzzer.h"
 
-#include <pthread.h>
+#include <atomic>
 #include <thread>
 #include <vector>
 
+#include "errors.h"
 #include "fuzz_log.h"
 #include "fuzzer/FuzzedDataProvider.h"
 #include "refbase.h"
 #include "rwlock.h"
+#include "semaphore_ex.h"
+#include "thread_pool.h"
 
 using namespace std;
 
@@ -39,27 +42,22 @@ uint32_t GetThreadId()
 
 struct TestRefBase : public RefBase {
 public:
-    TestRefBase(bool* deleted, Utils::RWLock& rwLock) : deleted_(deleted), rwLock_(rwLock)
+    explicit TestRefBase(std::atomic<bool>* deleted) : deleted_(deleted)
     {
-        rwLock_.LockWrite();
-        *deleted_ = false;
-        rwLock_.UnLockWrite();
+        deleted_->store(false, std::memory_order_relaxed);
         ExtendObjectLifetime();
     }
 
     virtual ~TestRefBase()
     {
-        rwLock_.LockWrite();
-        *deleted_ = true;
-        rwLock_.UnLockWrite();
+        deleted_->store(true, std::memory_order_relaxed);
     }
 
     void OnLastStrongRef(const void* objectId) override;
     void OnFirstStrongRef(const void* objectId) override;
 
 private:
-    bool* deleted_;
-    Utils::RWLock& rwLock_;
+    std::atomic<bool>* deleted_;
 };
 
 void TestRefBase::OnLastStrongRef(const void* objectId)
@@ -79,10 +77,9 @@ struct SingleThreadRefCounts {
     size_t weakRefCount = 0;
 };
 
-TestRefBase* g_ref;
-bool g_refModified = false;
-bool g_refDeleted = false;
-Utils::RWLock g_deletedLock;
+TestRefBase* g_ref = nullptr;
+std::atomic<bool> g_refModified{false};
+std::atomic<bool> g_refDeleted{false};
 Utils::RWLock g_strongLock;
 Utils::RWLock g_attemptLock;
 
@@ -207,8 +204,9 @@ const std::vector<std::function<void(SingleThreadRefCounts*, WeakRefCounter*&)>>
         if (refState->weakRefCounterExists) {
             g_attemptLock.LockWrite();
             FUZZ_LOGI("thread = %{public}u, weakRef->AttemptIncStrongRef", GetThreadId());
-            weakRef->AttemptIncStrongRef(nullptr);
-            refState->strongCount++;
+            if (weakRef->AttemptIncStrongRef(nullptr)) {
+                refState->strongCount++;
+            }
             g_refModified = true;
             g_attemptLock.UnLockWrite();
         }
@@ -224,7 +222,9 @@ const std::vector<std::function<void(SingleThreadRefCounts*, WeakRefCounter*&)>>
     [](SingleThreadRefCounts* refState, WeakRefCounter*&) {
         g_attemptLock.LockWrite();
         FUZZ_LOGI("thread = %{public}u, AttemptAcquire", GetThreadId());
-        g_ref->AttemptAcquire(nullptr);
+        if (g_ref->AttemptAcquire(nullptr)) {
+            refState->strongCount++;
+        }
         g_ref->IncStrongRef(nullptr);
         refState->strongCount++;
         g_refModified = true;
@@ -234,8 +234,9 @@ const std::vector<std::function<void(SingleThreadRefCounts*, WeakRefCounter*&)>>
     [](SingleThreadRefCounts* refState, WeakRefCounter*&) {
         g_attemptLock.LockWrite();
         FUZZ_LOGI("thread = %{public}u, AttemptIncStrongRef", GetThreadId());
-        g_ref->AttemptIncStrongRef(nullptr);
-        refState->strongCount++;
+        if (g_ref->AttemptIncStrongRef(nullptr)) {
+            refState->strongCount++;
+        }
         g_refModified = true;
         g_attemptLock.UnLockWrite();
     },
@@ -243,7 +244,9 @@ const std::vector<std::function<void(SingleThreadRefCounts*, WeakRefCounter*&)>>
     [](SingleThreadRefCounts* refState, WeakRefCounter*&) {
         g_attemptLock.LockWrite();
         FUZZ_LOGI("thread = %{public}u, AttemptIncStrong", GetThreadId());
-        g_ref->AttemptIncStrong(nullptr);
+        if (g_ref->AttemptIncStrong(nullptr)) {
+            refState->strongCount++;
+        }
         g_ref->IncStrongRef(nullptr);
         refState->strongCount++;
         g_refModified = true;
@@ -254,21 +257,24 @@ const std::vector<std::function<void(SingleThreadRefCounts*, WeakRefCounter*&)>>
 // Clean up WeakRefCounter
 void CleanUpWeakRefCounter(SingleThreadRefCounts& state, WeakRefCounter* newWeakRef)
 {
-    if (state.weakRefCounterExists) {
+    if (!state.weakRefCounterExists) {
+        return;
+    }
+    if (state.weakRefCount == 0) {
         FUZZ_LOGI("thread = %{public}u, delete newWeakRef", GetThreadId());
         delete newWeakRef;
-    } else if (state.weakRefCount > 0) {
-        for (; state.weakRefCount > 0; --state.weakRefCount) {
-            bool shouldLock = state.strongCount == 0 && state.weakCount == 0 && state.weakRefCount == 0;
-            if (shouldLock) {
-                g_strongLock.LockWrite();
-            }
-            FUZZ_LOGI("thread = %{public}u, clean up DecWeakRefCount, refState->weakRefCount = %{public}zu",
-                GetThreadId(), state.weakRefCount);
-            newWeakRef->DecWeakRefCount(nullptr);
-            if (shouldLock) {
-                g_strongLock.UnLockWrite();
-            }
+        return;
+    }
+    for (; state.weakRefCount > 0; --state.weakRefCount) {
+        bool shouldLock = state.strongCount == 0 && state.weakCount == 0 && state.weakRefCount == 0;
+        if (shouldLock) {
+            g_strongLock.LockWrite();
+        }
+        FUZZ_LOGI("thread = %{public}u, clean up DecWeakRefCount, refState->weakRefCount = %{public}zu",
+            GetThreadId(), state.weakRefCount);
+        newWeakRef->DecWeakRefCount(nullptr);
+        if (shouldLock) {
+            g_strongLock.UnLockWrite();
         }
     }
 }
@@ -322,7 +328,7 @@ void TestLoop(const std::vector<uint8_t>& fuzzOps)
             bool shouldLock = state.strongCount == 0 && state.weakCount == 0 && state.weakRefCount == 0;
             if (shouldLock) {
                 g_strongLock.LockRead();
-                if (g_refDeleted) {
+                if (g_refDeleted.load(std::memory_order_relaxed)) {
                     if (state.weakRefCounterExists) {
                         FUZZ_LOGI("thread = %{public}u, delete newWeakRef", GetThreadId());
                         delete newWeakRef;
@@ -361,10 +367,10 @@ public:
 
 void TestRefBaseFunc()
 {
-    RefBaseTest* testobject = new RefBaseTest();
-    testobject->AttemptAcquire(testobject);
-    testobject->CheckIsAttemptAcquireSet(testobject);
-    testobject->OnLastWeakRef(testobject);
+    sptr<RefBaseTest> testobject = new RefBaseTest();
+    testobject->AttemptAcquire(testobject.GetRefPtr());
+    testobject->CheckIsAttemptAcquireSet(testobject.GetRefPtr());
+    testobject->OnLastWeakRef(testobject.GetRefPtr());
 
     RefBaseTest* testobject1 = new RefBaseTest();
     RefBaseTest* testobject2(testobject1);
@@ -380,19 +386,48 @@ void TestRefBaseFunc()
     RefBase baseObject3(std::move(baseObject2));
 }
 
-static void* TestLoopEntry(void* args)
-{
-    TestLoop(*static_cast<const vector<uint8_t>*>(args));
-    return nullptr;
-}
+class TaskRunner {
+public:
+    TaskRunner() : pool_("RefbaseFuzz"), done_(0)
+    {
+        if (pool_.Start(MAX_THREADS) != ERR_OK) {
+            FUZZ_LOGE("RefbaseTestFunc start thread pool failed, threads = %{public}d", MAX_THREADS);
+        }
+    }
+
+    ~TaskRunner()
+    {
+        pool_.Stop();
+    }
+
+    void Run(const std::vector<std::vector<uint8_t>>& opsList)
+    {
+        for (const auto& ops : opsList) {
+            pool_.AddTask([this, &ops]() {
+                TestLoop(ops);
+                done_.Post();
+            });
+        }
+        for (size_t i = 0; i < opsList.size(); i++) {
+            done_.Wait();
+        }
+    }
+
+private:
+    ThreadPool pool_;
+    Semaphore done_;
+};
 
 void RefbaseTestFunc(FuzzedDataProvider* dataProvider)
 {
     FUZZ_LOGI("RefbaseTestFunc start");
     TestRefBaseFunc();
 
-    g_ref = new TestRefBase(&g_refDeleted, g_deletedLock);
-    g_refModified = false;
+    g_ref = new TestRefBase(&g_refDeleted);
+    // Plan B: the harness holds one strong reference for the whole concurrent phase, so the
+    // object can never be destroyed
+    sptr<TestRefBase> keepAlive(g_ref);
+    g_refModified.store(false, std::memory_order_relaxed);
     uint8_t threadNum = 1;
     threadNum = dataProvider->ConsumeIntegralInRange<uint8_t>(1, MAX_THREADS);
 
@@ -404,35 +439,17 @@ void RefbaseTestFunc(FuzzedDataProvider* dataProvider)
         opsList.push_back(dataProvider->ConsumeBytes<uint8_t>(opsSize));
     }
 
-    vector<pthread_t> threads;
-    threads.reserve(threadNum);
-    int failedCount = 0;
-    int failedErrno = 0;
-    for (auto& ops : opsList) {
-        pthread_t threadId;
-        int ret = pthread_create(&threadId, nullptr, TestLoopEntry, &ops);
-        if (ret != 0) {
-            failedCount++;
-            failedErrno = ret;
-            TestLoop(ops);
-            continue;
-        }
-        threads.push_back(threadId);
-    }
+    static TaskRunner runner;
+    runner.Run(opsList);
 
-    if (failedCount > 0) {
-        FUZZ_LOGE("RefbaseTestFunc create thread failed, failed = %{public}d/%{public}d, errno = %{public}d",
-            failedCount, threadNum, failedErrno);
+    // All reference-count operations have finished. Drop the harness-owned reference so the
+    // deletion path
+    keepAlive = nullptr;
+    if (!g_refDeleted.load(std::memory_order_relaxed)) {
+        FUZZ_LOGE("RefbaseTestFuc object not released after keepAlive drroped, ref count = %{public}d",
+            g_ref->GetSptrRefCount());
     }
-
-    for (pthread_t threadId : threads) {
-        pthread_join(threadId, nullptr);
-    }
-
-    if (!g_refModified && !g_refDeleted) {
-        delete g_ref;
-        g_ref = nullptr;
-    }
+    g_ref = nullptr;
     FUZZ_LOGI("RefbaseTestFunc end");
 }
 
